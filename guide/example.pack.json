@@ -1,0 +1,6 @@
+{
+  "format": "onyx-party-v1",
+  "skins": [{"name":"Firefly","color":"#246963","accent":"#e7ff86","motif":"pulse"}],
+  "maps": [{"name":"Copper Field","base":"Football Stadium","tint":"#f3ad81","layout":"reverse","crates":3}],
+  "games": [{"name":"Quick Relay","base":"Beacon Dash","seconds":45,"target":3,"epic":false}]
+}
