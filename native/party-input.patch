@@ -1,0 +1,92 @@
+--- a/src/ballistica/base/app_adapter/app_adapter_sdl.cc
++++ b/src/ballistica/base/app_adapter/app_adapter_sdl.cc
+@@ -6,6 +6,7 @@
+ 
+ #if BA_PLATFORM_WEB
+ #include <emscripten/emscripten.h>
++#include <atomic>
+ #endif
+ #include <algorithm>
+ #include <cmath>
+@@ -45,6 +46,52 @@
+ #include "ballistica/shared/foundation/input_types.h"
+ 
+ namespace ballistica::base {
++#if BA_PLATFORM_WEB
++// PORT BY ONYX$OUL-1 — one local Ballistica input device per paired phone/standard gamepad.
++// Included inside namespace ballistica::base in the SDL web adapter. One browser-thread producer,
++// one engine-main-thread consumer. Only fixed-size controller samples are accepted, never game commands.
++struct OnyxPadEvent { int slot, connected, x, y, keys; };
++static OnyxPadEvent g_onyx_events[512];
++static std::atomic<unsigned> g_onyx_read{0}, g_onyx_write{0};
++extern "C" EMSCRIPTEN_KEEPALIVE int onyx_pad(int slot, int connected, int x, int y, int keys) {
++  if (slot < 0 || slot >= 8) return 0;
++  auto w = g_onyx_write.load(std::memory_order_relaxed);
++  if (w - g_onyx_read.load(std::memory_order_acquire) >= 512u) return 0;
++  g_onyx_events[w & 511u] = {slot, connected != 0, std::clamp(x, -32767, 32767),
++                              std::clamp(y, -32767, 32767), keys & 63};
++  g_onyx_write.store(w + 1, std::memory_order_release); return 1;
++}
++static void OnyxPumpPads() {
++  struct Device { JoystickInput* ptr{}; int x{}, y{}, keys{}; };
++  static Device slots[8];
++  if (!g_base->logic || !g_base->logic->event_loop()) return;
++  auto r = g_onyx_read.load(std::memory_order_relaxed);
++  const auto w = g_onyx_write.load(std::memory_order_acquire);
++  while (r != w) {
++    auto e = g_onyx_events[(r++) & 511u]; auto& s = slots[e.slot];
++    if (!e.connected) {
++      if (s.ptr) g_base->input->PushRemoveInputDeviceCall(s.ptr, false);
++      s = {}; continue;
++    }
++    if (!s.ptr) {
++      s.ptr = Object::NewDeferred<JoystickInput>(-1, std::string("Party Pad ") + std::to_string(e.slot+1), false, false);
++      g_base->input->PushAddInputDeviceCall(s.ptr, true);
++    }
++    auto axis=[&](int a,int v) { BAEvent out{}; out.type=BA_JOYAXISMOTION; out.jaxis.axis=a;
++      out.jaxis.value=static_cast<int16_t>(v); g_base->input->PushJoystickEvent(out,s.ptr); };
++    if (e.x!=s.x) axis(0,e.x); if (e.y!=s.y) axis(1,e.y);
++    s.x=e.x; s.y=e.y;
++    for (int i=0;i<6;i++) if ((s.keys ^ e.keys) & (1<<i)) {
++      const bool down=(e.keys & (1<<i))!=0; BAEvent out{};
++      out.type=down?BA_JOYBUTTONDOWN:BA_JOYBUTTONUP; out.jbutton.button=i; out.jbutton.state=down?1:0;
++      g_base->input->PushJoystickEvent(out,s.ptr);
++    }
++    s.keys=e.keys;
++  }
++  g_onyx_read.store(r,std::memory_order_release);
++}
++
++#endif
+ 
+ // Hand the OS a hardware cursor built from the engine's bundled cursor
+ // texture instead of drawing the engine's software cursor each frame
+@@ -130,7 +177,11 @@
+   SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+   SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
+ #endif
++  #if BA_PLATFORM_WEB
++  uint32_t sdl_flags{SDL_INIT_VIDEO};
++#else
+   uint32_t sdl_flags{SDL_INIT_VIDEO | SDL_INIT_JOYSTICK};
++#endif
+ 
+   if (strict_graphics_context_) {
+     g_core->logging->Log(LogName::kBaNetworking, LogLevel::kWarning,
+@@ -183,7 +234,7 @@
+   // SDL builds just assume keyboard input is available.
+   g_base->input->PushCreateKeyboardInputDevices();
+ 
+-  if (g_buildconfig.enable_sdl_joysticks()) {
++  if (g_buildconfig.enable_sdl_joysticks() && !BA_PLATFORM_WEB) {
+     // We want events from joysticks.
+     SDL_SetJoystickEventsEnabled(true);
+ 
+@@ -442,6 +493,7 @@
+   // OffscreenCanvas presentation cannot progress in a native blocking loop.
+   emscripten_set_main_loop_arg([](void* opaque) {
+     auto* app = static_cast<AppAdapterSDL*>(opaque);
++    OnyxPumpPads();
+     SDL_Event event;
+     while (!app->done_ && SDL_PollEvent(&event)) app->HandleSDLEvent_(event);
+     if (app->done_) { emscripten_cancel_main_loop(); emscripten_force_exit(0); return; }

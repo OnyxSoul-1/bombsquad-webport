@@ -1,0 +1,18 @@
+# PORT BY ONYX$OUL-1
+# Linux build tools and runtime-site source versions used for the shipped build.
+certifi==2026.11.20
+cffi==2.1.1
+charset-normalizer==3.5.3
+cryptography==50.0.2
+filelock==4.3.2
+idna==3.20
+libcst==1.9.0
+lockfile==0.12.2
+pycparser==3.12
+python-daemon==3.1.2
+PyYAML==6.0.4
+requests==2.34.2
+tomlkit==0.15.3
+typing_extensions==4.16.0
+urllib3==2.8.0
+websockets==17.4

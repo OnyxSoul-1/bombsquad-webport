@@ -1,0 +1,917 @@
+# PORT BY ONYX$OUL-1
+diff --git a/ballisticakit-cmake/CMakeLists.txt b/ballisticakit-cmake/CMakeLists.txt
+index a554f88..bada41e 100644
+--- a/ballisticakit-cmake/CMakeLists.txt
++++ b/ballisticakit-cmake/CMakeLists.txt
+@@ -61,6 +61,9 @@ if(PORTABLE)
+ endif()
+ # =======================================================
+ 
++if(EMSCRIPTEN)
++  include("${BA_WEB_PORT}/web_deps.cmake")
++else()
+ # Stuff applying everywhere.
+ add_library(common_deps INTERFACE)
+ 
+@@ -244,6 +247,8 @@ else()
+ 
+ endif()
+ 
++endif() # native desktop dependency setup
++
+ # Define the selected variant for the engine
+ # (BA_VARIANT_TEST_BUILD=1 etc.); buildconfig_cmake.h maps it to its
+ # runtime string.
+@@ -263,9 +268,11 @@ set(BA_SRC_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+ target_include_directories(common_deps INTERFACE
+   "${BA_SRC_ROOT}"
+ )
+-target_compile_options(common_deps INTERFACE
+-  -include "${BA_SRC_ROOT}/ballistica/shared/buildconfig/buildconfig_cmake.h"
+-)
++if(EMSCRIPTEN)
++  target_compile_options(common_deps INTERFACE -include "${BA_WEB_PORT}/web_config.h")
++else()
++  target_compile_options(common_deps INTERFACE -include "${BA_SRC_ROOT}/ballistica/shared/buildconfig/buildconfig_cmake.h")
++endif()
+ 
+ # Define BA_DEBUG_BUILD for debug builds.
+ target_compile_definitions(common_deps INTERFACE
+@@ -274,7 +281,7 @@ target_compile_definitions(common_deps INTERFACE
+ 
+ # Go with -O3 for non-debug builds.
+ target_compile_options(common_deps INTERFACE
+-  $<$<NOT:$<CONFIG:Debug>>:-O3>
++  $<$<AND:$<NOT:$<BOOL:${EMSCRIPTEN}>>,$<NOT:$<CONFIG:Debug>>>:-O3>
+ )
+ 
+ # GCC on ARM emits informational -Wpsabi notes about the GCC 10.1
+@@ -1236,6 +1243,14 @@ target_include_directories(ballisticakitbin PRIVATE
+   ${EXTRA_INCLUDE_DIRS}
+ )
+ 
++if(EMSCRIPTEN)
++  # All original public engine sources are in this target. Only omit the
++  # private native cloud/account library, as in upstream spinoff.
++  target_link_libraries(ballisticakitbin PRIVATE ode common_deps ba_deps Python3::Python)
++  set_target_properties(ballisticakitbin PROPERTIES SUFFIX ".mjs")
++  return() # do not build desktop shared-library variant for this target
++endif()
++
+ target_link_libraries(ballisticakitbin PRIVATE
+   ${CMAKE_CURRENT_BINARY_DIR}/prefablib/libballisticaplus.a ode pthread dl common_deps ba_deps Python3::Python
+ )
+diff --git a/src/assets/ba_data/python/babase/_assetsubsystem.py b/src/assets/ba_data/python/babase/_assetsubsystem.py
+index 41cebf2..edfb92c 100644
+--- a/src/assets/ba_data/python/babase/_assetsubsystem.py
++++ b/src/assets/ba_data/python/babase/_assetsubsystem.py
+@@ -1347,6 +1347,9 @@ class AssetSubsystem(AppSubsystem):
+         summary of where its time went, and :meth:`describe_activity`
+         names whatever is holding the queue.
+         """
++        import sys
++        if sys.platform == 'emscripten':
++            allow_downloads = False
+         assert _babase.in_logic_thread()
+ 
+         # Everything asked for is already in place from an earlier
+@@ -1668,11 +1671,12 @@ class AssetSubsystem(AppSubsystem):
+         def _run() -> T:
+             started.append(time.monotonic())
+             # Cpu time is per thread, so it has to be read in here.
+-            cpu_start = time.thread_time()
++            cpu_clock = getattr(time, "thread_time", None)
++            cpu_start = cpu_clock() if cpu_clock else 0.0
+             try:
+                 return call(*args)
+             finally:
+-                cpu.append(time.thread_time() - cpu_start)
++                cpu.append(cpu_clock() - cpu_start if cpu_clock else 0.0)
+                 ended.append(time.monotonic())
+ 
+         # Keeps the pool's own diagnostics naming the real call.
+@@ -3350,6 +3354,9 @@ class AssetSubsystem(AppSubsystem):
+         TLS environment so a pasted user log can tell them apart.
+         Best-effort; never raises.
+         """
++        import sys
++        if sys.platform == "emscripten":
++            return  # no TLS transport in this offline target
+         import ssl
+ 
+         # Walk the cause/context chain for a cert-verify error.
+diff --git a/src/assets/ba_data/python/babase/_env.py b/src/assets/ba_data/python/babase/_env.py
+index b36b97b..887a4b0 100644
+--- a/src/assets/ba_data/python/babase/_env.py
++++ b/src/assets/ba_data/python/babase/_env.py
+@@ -4,7 +4,8 @@
+ 
+ import os
+ import sys
+-import ssl
++if sys.platform != "emscripten":
++    import ssl
+ import time
+ import signal
+ import logging
+@@ -12,7 +13,8 @@ import warnings
+ import threading
+ from typing import TYPE_CHECKING, override
+ 
+-import urllib3
++if sys.platform != "emscripten":
++    import urllib3
+ 
+ if TYPE_CHECKING:
+     from typing import Any
+@@ -162,8 +164,9 @@ def on_main_thread_start_app() -> None:
+     # bottleneck). Our net-subsystem then pulls this stuff into itself
+     # when it comes up.
+     global _g_net_warm_start_thread  # pylint: disable=global-statement
+-    _g_net_warm_start_thread = threading.Thread(target=_bootstrap_networking)
+-    _g_net_warm_start_thread.start()
++    if sys.platform != "emscripten":
++        _g_net_warm_start_thread = threading.Thread(target=_bootstrap_networking)
++        _g_net_warm_start_thread.start()
+ 
+     # Kick off some background cache cleanup operations.
+     threading.Thread(target=_pycache_upkeep).start()
+diff --git a/src/assets/ba_data/python/babase/_net.py b/src/assets/ba_data/python/babase/_net.py
+index b5ad8c1..4c6c394 100644
+--- a/src/assets/ba_data/python/babase/_net.py
++++ b/src/assets/ba_data/python/babase/_net.py
+@@ -3,6 +3,7 @@
+ """Networking related functionality."""
+ 
+ import socket
++import sys
+ import threading
+ import ipaddress
+ from typing import TYPE_CHECKING
+@@ -19,17 +20,21 @@ class NetworkSubsystem:
+     def __init__(self) -> None:
+         import babase._env
+ 
+-        assert babase._env._g_net_warm_start_thread is not None
+-        babase._env._g_net_warm_start_thread.join()
+-        babase._env._g_net_warm_start_thread = None
++        if sys.platform == 'emscripten':
++            # Offline only: no bogus transport or cloud credentials.
++            self.urllib3pool = self.sslcontext = None
++        else:
++            assert babase._env._g_net_warm_start_thread is not None
++            babase._env._g_net_warm_start_thread.join()
++            babase._env._g_net_warm_start_thread = None
+ 
+-        assert babase._env._g_net_warm_start_ssl_context is not None
+-        self.sslcontext = babase._env._g_net_warm_start_ssl_context
+-        babase._env._g_net_warm_start_ssl_context = None
++            assert babase._env._g_net_warm_start_ssl_context is not None
++            self.sslcontext = babase._env._g_net_warm_start_ssl_context
++            babase._env._g_net_warm_start_ssl_context = None
+ 
+-        assert babase._env._g_net_warm_start_pool_manager is not None
+-        self.urllib3pool = babase._env._g_net_warm_start_pool_manager
+-        babase._env._g_net_warm_start_pool_manager = None
++            assert babase._env._g_net_warm_start_pool_manager is not None
++            self.urllib3pool = babase._env._g_net_warm_start_pool_manager
++            babase._env._g_net_warm_start_pool_manager = None
+ 
+         # Anyone accessing/modifying zone_pings should hold this lock,
+         # as it is updated by a background thread.
+@@ -53,6 +58,8 @@ class NetworkSubsystem:
+         # platforms with no native implementation flip us to True
+         # promptly via the default monitoring-start path.
+         self._available: bool = False
++        if sys.platform == "emscripten":
++            return
+         _babase.add_network_availability_callback(self._on_availability_changed)
+ 
+     def _on_availability_changed(self, available: bool) -> None:
+@@ -77,7 +84,8 @@ class NetworkSubsystem:
+ 
+     def pre_interpreter_shutdown(self) -> None:
+         """Called just before interpreter shuts down."""
+-        self.urllib3pool.clear()
++        if self.urllib3pool is not None:
++            self.urllib3pool.clear()
+ 
+ 
+ def get_ip_address_type(addr: str) -> socket.AddressFamily:
+diff --git a/src/assets/ba_data/python/baclassic/_appmode.py b/src/assets/ba_data/python/baclassic/_appmode.py
+index 6d6d829..7e1abaa 100644
+--- a/src/assets/ba_data/python/baclassic/_appmode.py
++++ b/src/assets/ba_data/python/baclassic/_appmode.py
+@@ -245,7 +245,6 @@ class ClassicAppMode(AppMode):
+ 
+         app = bui.app
+         plus = app.plus
+-        assert plus is not None
+ 
+         # Wire up the root ui to do what we want.
+         ui = app.ui_v1
+@@ -302,6 +301,23 @@ class ClassicAppMode(AppMode):
+         )
+ 
+         # The legacy v1 account client runs only while we're active.
++        if plus is None:
++            # Keep unavailable account endpoints local and explicit, rather
++            # than attempting to open windows that require a service.
++            for element in (
++                ui.RootUIElement.ACCOUNT_BUTTON, ui.RootUIElement.SQUAD_BUTTON,
++                ui.RootUIElement.STORE_BUTTON, ui.RootUIElement.INVENTORY_BUTTON,
++                ui.RootUIElement.GET_TOKENS_BUTTON, ui.RootUIElement.INBOX_BUTTON,
++                ui.RootUIElement.TICKETS_METER, ui.RootUIElement.TOKENS_METER,
++                ui.RootUIElement.TROPHY_METER, ui.RootUIElement.LEVEL_METER,
++                ui.RootUIElement.ACHIEVEMENTS_BUTTON, ui.RootUIElement.CHEST_SLOT_0,
++                ui.RootUIElement.CHEST_SLOT_1, ui.RootUIElement.CHEST_SLOT_2,
++                ui.RootUIElement.CHEST_SLOT_3,
++            ):
++                ui.root_ui_calls[element] = lambda: bui.screenmessage(
++                    'Account services are unavailable in this local build.'
++                )
++            return
+         plus.set_v1_account_client_active(True)
+ 
+         # We want to be informed when connectivity changes.
+diff --git a/src/assets/ba_data/python/baclassic/_appsubsystem.py b/src/assets/ba_data/python/baclassic/_appsubsystem.py
+index 868a631..daab253 100644
+--- a/src/assets/ba_data/python/baclassic/_appsubsystem.py
++++ b/src/assets/ba_data/python/baclassic/_appsubsystem.py
+@@ -407,7 +407,6 @@ class ClassicAppSubsystem(babase.AppSubsystem):
+         from bascenev1lib import maps as stdmaps
+ 
+         plus = babase.app.plus
+-        assert plus is not None
+ 
+         # The classic controls guide is drawn on each machine via a
+         # local-display; wire up its handler.
+@@ -419,6 +418,8 @@ class ClassicAppSubsystem(babase.AppSubsystem):
+         env = babase.app.env
+         cfg = babase.app.config
+ 
++        if plus is None:
++            cfg.setdefault('Player Profiles', {})
+         self.music.on_app_loading()
+ 
+         # Non-test, non-debug builds should generally be blessed; warn
+@@ -426,6 +427,7 @@ class ClassicAppSubsystem(babase.AppSubsystem):
+         if (
+             not env.debug_build
+             and not env.variant is type(env.variant).TEST_BUILD
++            and plus is not None
+             and not plus.is_blessed()
+         ):
+             babase.screenmessage('WARNING: NON-BLESSED BUILD', color=(1, 0, 0))
+@@ -592,7 +594,6 @@ class ClassicAppSubsystem(babase.AppSubsystem):
+         from bascenev1lib.mainmenu import MainMenuSession
+ 
+         plus = babase.app.plus
+-        assert plus is not None
+ 
+         if reset_ui:
+             babase.app.ui_v1.clear_main_window()
+@@ -613,10 +614,11 @@ class ClassicAppSubsystem(babase.AppSubsystem):
+         if host_session is not None:
+             # Kick off a little transaction so we'll hopefully have all
+             # the latest account state when we get back to the menu.
+-            plus.add_v1_account_transaction(
+-                {'type': 'END_SESSION', 'sType': str(type(host_session))}
+-            )
+-            plus.run_v1_account_transactions()
++            if plus is not None:
++                plus.add_v1_account_transaction(
++                    {'type': 'END_SESSION', 'sType': str(type(host_session))}
++                )
++                plus.run_v1_account_transactions()
+ 
+             host_session.end()
+ 
+@@ -783,6 +785,8 @@ class ClassicAppSubsystem(babase.AppSubsystem):
+ 
+         :meta private:
+         """
++        if babase.app.plus is None:
++            return  # No network host UI in a local-only build.
+         self._host_ui_active = True
+         if self._host_ui is not None:
+             self._host_ui.start()
+diff --git a/src/assets/ba_data/python/bascenev1/_coopgame.py b/src/assets/ba_data/python/bascenev1/_coopgame.py
+index 60e9c94..e41f84b 100644
+--- a/src/assets/ba_data/python/bascenev1/_coopgame.py
++++ b/src/assets/ba_data/python/bascenev1/_coopgame.py
+@@ -60,6 +60,13 @@ class CoopGameActivity[PlayerT: bascenev1.Player, TeamT: bascenev1.Team](
+     def on_begin(self) -> None:
+         super().on_begin()
+ 
++        # No account or achievement service in a local-only build.
++        if babase.app.plus is None:
++            logging.getLogger('ba.lifecycle').info(
++                'Local round: %s', self.session.campaign_level_name
++            )
++            return
++
+         # Show achievements remaining.
+ 
+         variant = babase.app.env.variant
+diff --git a/src/assets/ba_data/python/bascenev1/_lobby.py b/src/assets/ba_data/python/bascenev1/_lobby.py
+index 3fcaa7d..f372883 100644
+--- a/src/assets/ba_data/python/bascenev1/_lobby.py
++++ b/src/assets/ba_data/python/bascenev1/_lobby.py
+@@ -589,7 +589,7 @@ class Chooser:
+         if is_remote:
+             self._profiles = input_device.get_player_profiles()
+         else:
+-            self._profiles = app.config.get('Player Profiles', {})
++            self._profiles = dict(app.config.get('Player Profiles', {}))
+ 
+         # Cloud profiles (cloud-profiles D11): when the master server has
+         # composed a character list for this player -- delivered with
+@@ -640,6 +640,7 @@ class Chooser:
+         # the profile window.
+         if (
+             not is_remote
++            and app.plus is not None
+             and not is_test_input
+             and not arcade_or_demo
+             and (not fixed or fixed_editable)
+diff --git a/src/assets/ba_data/python/bascenev1/_session.py b/src/assets/ba_data/python/bascenev1/_session.py
+index 7f95bad..b897396 100644
+--- a/src/assets/ba_data/python/bascenev1/_session.py
++++ b/src/assets/ba_data/python/bascenev1/_session.py
+@@ -764,10 +764,8 @@ class Session:
+         classic = babase.app.classic
+         plus = babase.app.plus
+         assert classic is not None
+-        assert plus is not None
+-
+         with self.context:
+-            if can_show_ad_on_death and classic.can_show_interstitial():
++            if plus is not None and can_show_ad_on_death and classic.can_show_interstitial():
+                 plus.ads.call_after_ad(self.begin_next_activity)
+             else:
+                 babase.pushcall(self.begin_next_activity)
+diff --git a/src/assets/ba_data/python/bascenev1lib/activity/coopjoin.py b/src/assets/ba_data/python/bascenev1lib/activity/coopjoin.py
+index 343d1e8..2249c38 100644
+--- a/src/assets/ba_data/python/bascenev1lib/activity/coopjoin.py
++++ b/src/assets/ba_data/python/bascenev1lib/activity/coopjoin.py
+@@ -48,6 +48,8 @@ class CoopJoinActivity(bs.JoinActivity):
+         from bascenev1lib.actor.text import Text
+ 
+         app = bs.app
++        if app.plus is None:
++            return  # no account achievements to display
+         env = app.env
+ 
+         # We only show achievements and challenges for CoopGameActivities.
+diff --git a/src/assets/ba_data/python/bascenev1lib/activity/coopscore.py b/src/assets/ba_data/python/bascenev1lib/activity/coopscore.py
+index ca6be8a..12e468b 100644
+--- a/src/assets/ba_data/python/bascenev1lib/activity/coopscore.py
++++ b/src/assets/ba_data/python/bascenev1lib/activity/coopscore.py
+@@ -32,7 +32,6 @@ class CoopScoreScreen(bs.Activity[bs.Player, bs.Team]):
+         super().__init__(settings)
+ 
+         plus = bs.app.plus
+-        assert plus is not None
+ 
+         # Keep prev activity alive while we fade in
+         self.transition_time = 0.5
+@@ -57,7 +56,7 @@ class CoopScoreScreen(bs.Activity[bs.Player, bs.Team]):
+         self._campaign: bs.Campaign = settings['campaign']
+ 
+         self._have_achievements = (
+-            bs.app.classic is not None
++            plus is not None and bs.app.classic is not None
+             and bs.app.classic.ach.achievements_for_coop_level(
+                 self._campaign.name + ':' + settings['level']
+             )
+@@ -68,9 +67,10 @@ class CoopScoreScreen(bs.Activity[bs.Player, bs.Team]):
+         self._game_service_leaderboards_texture: bui.Texture | None
+ 
+         # Tie in to specific game services if they are active.
+-        adapter = plus.accounts.login_adapters.get(LoginType.GPGS)
++        adapters = plus.accounts.login_adapters if plus else {}
++        adapter = adapters.get(LoginType.GPGS)
+         gpgs_active = adapter is not None and adapter.is_back_end_active()
+-        adapter = plus.accounts.login_adapters.get(LoginType.GAME_CENTER)
++        adapter = adapters.get(LoginType.GAME_CENTER)
+         game_center_active = (
+             adapter is not None and adapter.is_back_end_active()
+         )
+@@ -330,7 +330,7 @@ class CoopScoreScreen(bs.Activity[bs.Player, bs.Team]):
+             return False
+ 
+         # Link is too complicated to display with no browser.
+-        return bui.is_browser_likely_available()
++        return bui.app.plus is not None and bui.is_browser_likely_available()
+ 
+     def request_ui(self) -> None:
+         """Set up a callback to show our UI at the next opportune time."""
+@@ -633,7 +633,6 @@ class CoopScoreScreen(bs.Activity[bs.Player, bs.Team]):
+ 
+         app = bs.app
+         plus = app.plus
+-        assert plus is not None
+ 
+         self._begin_time = bs.time()
+ 
+@@ -649,13 +648,17 @@ class CoopScoreScreen(bs.Activity[bs.Player, bs.Team]):
+ 
+         # Any time we complete a level, set the next one as unlocked.
+         if self._is_complete and self._is_more_levels:
+-            plus.add_v1_account_transaction(
+-                {
+-                    'type': 'COMPLETE_LEVEL',
+-                    'campaign': self._campaign.name,
+-                    'level': self._level_name,
+-                }
+-            )
++            if plus is None:
++                level.set_complete(True)
++                app.config.commit()
++            else:
++                plus.add_v1_account_transaction(
++                    {
++                        'type': 'COMPLETE_LEVEL',
++                        'campaign': self._campaign.name,
++                        'level': self._level_name,
++                    }
++                )
+             self._next_level_name = levels[level.index + 1].name
+ 
+             # If this is the first time we completed it, set the next one
+@@ -758,7 +761,7 @@ class CoopScoreScreen(bs.Activity[bs.Player, bs.Team]):
+         if app.classic is not None and app.classic.server is None:
+             # If we're running in normal non-headless build, show this text
+             # because only host can continue the game.
+-            adisp = plus.get_v1_account_display_string()
++            adisp = plus.get_v1_account_display_string() if plus else "Local player"
+             txt = Text(
+                 _classicassets.strings.game.waiting_for_host(host=adisp),
+                 maxwidth=300,
+@@ -854,20 +857,24 @@ class CoopScoreScreen(bs.Activity[bs.Player, bs.Team]):
+             sver = self._campaign.getlevel(
+                 self._level_name
+             ).get_score_version_string()
+-            plus.add_v1_account_transaction(
+-                {
+-                    'type': 'SET_LEVEL_LOCAL_HIGH_SCORES',
+-                    'campaign': self._campaign.name,
+-                    'level': self._level_name,
+-                    'scoreVersion': sver,
+-                    'scores': our_high_scores_all,
+-                }
+-            )
++            if plus is None:
++                level.set_high_scores(our_high_scores_all)
++                app.config.commit()
++            else:
++                plus.add_v1_account_transaction(
++                    {
++                        'type': 'SET_LEVEL_LOCAL_HIGH_SCORES',
++                        'campaign': self._campaign.name,
++                        'level': self._level_name,
++                        'scoreVersion': sver,
++                        'scores': our_high_scores_all,
++                    }
++                )
+         # (v1 sign-in state on purpose: scores are submitted to the v1
+         # master server.)
+-        if plus.get_v1_account_state() != 'signed_in':
++        if plus is None or plus.get_v1_account_state() != 'signed_in':
+             # We expect this only in kiosk mode; complain otherwise.
+-            if not arcade_or_demo:
++            if plus is not None and not arcade_or_demo:
+                 logging.error('got not-signed-in at score-submit; unexpected')
+             bs.pushcall(bs.WeakCallStrict(self._got_score_results, None))
+         else:
+@@ -887,7 +894,8 @@ class CoopScoreScreen(bs.Activity[bs.Player, bs.Team]):
+             )
+ 
+         # Apply the transactions we've been adding locally.
+-        plus.run_v1_account_transactions()
++        if plus is not None:
++            plus.run_v1_account_transactions()
+ 
+         # If we're not doing the world's-best button, just show a title
+         # instead.
+@@ -1241,7 +1249,6 @@ class CoopScoreScreen(bs.Activity[bs.Player, bs.Team]):
+         # pylint: disable=too-many-branches
+ 
+         plus = bs.app.plus
+-        assert plus is not None
+         classic = bs.app.classic
+         assert classic is not None
+ 
+diff --git a/src/assets/ba_data/python/bascenev1lib/actor/spazfactory.py b/src/assets/ba_data/python/bascenev1lib/actor/spazfactory.py
+index 2b15da3..0a0b715 100644
+--- a/src/assets/ba_data/python/bascenev1lib/actor/spazfactory.py
++++ b/src/assets/ba_data/python/bascenev1lib/actor/spazfactory.py
+@@ -88,7 +88,6 @@ class SpazFactory:
+         # pylint: disable=cyclic-import
+ 
+         plus = bs.app.plus
+-        assert plus is not None
+ 
+         # FIXME: should probably put these somewhere common so we don't
+         # have to import them from a module that imports us.
+@@ -245,16 +244,18 @@ class SpazFactory:
+ 
+         # Lets load some basic rules.
+         # (allows them to be tweaked from the master server)
+-        self.shield_decay_rate = plus.get_v1_account_misc_read_val('rsdr', 10.0)
+-        self.punch_cooldown = plus.get_v1_account_misc_read_val('rpc', 400)
+-        self.punch_cooldown_gloves = plus.get_v1_account_misc_read_val(
++        # Without a service, use the original built-in rule defaults.
++        get_rule = plus.get_v1_account_misc_read_val if plus else lambda _key, default: default
++        self.shield_decay_rate = get_rule('rsdr', 10.0)
++        self.punch_cooldown = get_rule('rpc', 400)
++        self.punch_cooldown_gloves = get_rule(
+             'rpcg', 300
+         )
+-        self.punch_power_scale = plus.get_v1_account_misc_read_val('rpp', 1.2)
+-        self.punch_power_scale_gloves = plus.get_v1_account_misc_read_val(
++        self.punch_power_scale = get_rule('rpp', 1.2)
++        self.punch_power_scale_gloves = get_rule(
+             'rppg', 1.4
+         )
+-        self.max_shield_spillover_damage = plus.get_v1_account_misc_read_val(
++        self.max_shield_spillover_damage = get_rule(
+             'rsms', 500
+         )
+ 
+diff --git a/src/assets/ba_data/python/bascenev1lib/mainmenu.py b/src/assets/ba_data/python/bascenev1lib/mainmenu.py
+index 924bec7..46d283c 100644
+--- a/src/assets/ba_data/python/bascenev1lib/mainmenu.py
++++ b/src/assets/ba_data/python/bascenev1lib/mainmenu.py
+@@ -58,13 +58,12 @@ class MainMenuActivity(bs.Activity[bs.Player, bs.Team]):
+         assert app.classic is not None
+ 
+         plus = bs.app.plus
+-        assert plus is not None
+ 
+         # Throw up some text that only clients can see so they know that
+         # the host is navigating menus while they're just staring at an
+         # empty-ish screen.
+         tval = _classicassets.strings.main_menu.host_navigating_menus(
+-            host=plus.get_v1_account_display_string()
++            host=plus.get_v1_account_display_string() if plus else "Local player"
+         )
+         self._host_is_navigating_text = bs.NodeActor(
+             bs.newnode(
+@@ -481,9 +480,8 @@ class MainMenuActivity(bs.Activity[bs.Player, bs.Team]):
+ 
+     def _get_custom_logo_tex(self) -> bs.TextureHandle | None:
+         plus = bui.app.plus
+-        assert plus is not None
+ 
+-        if plus.get_v1_account_misc_read_val('easter', False):
++        if plus and plus.get_v1_account_misc_read_val('easter', False):
+             return _classicassets.textures.logo_easter
+         return None
+ 
+@@ -621,7 +619,7 @@ class MainMenuActivity(bs.Activity[bs.Player, bs.Team]):
+         bui.apptimer(0.5, _start_menu_music)
+ 
+     def _update_attract_mode(self) -> None:
+-        if bui.app.classic is None:
++        if bui.app.classic is None or bui.app.plus is None:
+             return
+ 
+         if not bui.app.config.resolve('Show Demos When Idle'):
+diff --git a/src/assets/ba_data/python/bauiv1lib/mainmenu.py b/src/assets/ba_data/python/bauiv1lib/mainmenu.py
+index f91c1ef..0712df7 100644
+--- a/src/assets/ba_data/python/bauiv1lib/mainmenu.py
++++ b/src/assets/ba_data/python/bauiv1lib/mainmenu.py
+@@ -590,6 +590,9 @@ class MainMenuWindow(bui.MainWindow):
+             )
+ 
+     def _gather_press(self) -> None:
++        if bui.app.plus is None:
++            bui.screenmessage("Network play is unavailable in this local build.")
++            return
+         from bauiv1lib.localnetwork import (
+             local_network_permission_missing,
+             show_local_network_permission_dialog,
+@@ -625,6 +628,16 @@ class MainMenuWindow(bui.MainWindow):
+         )
+ 
+     def _play_press(self) -> None:
++        # No online storefront or account chooser. Launch the free first
++        # campaign level through the real Classic/CoopSession path.
++        if bui.app.env.platform.value == 'web' and bui.app.plus is None:
++            classic = bui.app.classic
++            assert classic is not None
++            level = classic.getcampaign('Easy').get_selected_level()
++            classic.launch_coop_game(
++                f'Easy:{level}', args={'submit_score': False, 'max_players': 1}
++            )
++            return
+         # pylint: disable=cyclic-import
+         from bauiv1lib.playdocui import PlayController, Root
+ 
+diff --git a/src/ballistica/base/app_adapter/app_adapter_sdl.cc b/src/ballistica/base/app_adapter/app_adapter_sdl.cc
+index 70bd1af..d131cf1 100644
+--- a/src/ballistica/base/app_adapter/app_adapter_sdl.cc
++++ b/src/ballistica/base/app_adapter/app_adapter_sdl.cc
+@@ -4,6 +4,9 @@
+ 
+ #include "ballistica/base/app_adapter/app_adapter_sdl.h"
+ 
++#if BA_PLATFORM_WEB
++#include <emscripten/emscripten.h>
++#endif
+ #include <algorithm>
+ #include <cmath>
+ #include <cstddef>
+@@ -122,6 +125,11 @@ void AppAdapterSDL::OnMainThreadStartApp() {
+   AppAdapter::OnMainThreadStartApp();
+ 
+   // App is starting. Let's fire up the ol' SDL.
++#if BA_PLATFORM_WEB
++  // Deliver real multi-touch to TouchInput, not duplicate fake mouse clicks.
++  SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
++  SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
++#endif
+   uint32_t sdl_flags{SDL_INIT_VIDEO | SDL_INIT_JOYSTICK};
+ 
+   if (strict_graphics_context_) {
+@@ -429,6 +437,17 @@ void AppAdapterSDL::ApplyGraphicsSettings(
+ void AppAdapterSDL::RunMainThreadEventLoopToCompletion() {
+   assert(g_core->InMainThread());
+ 
++#if BA_PLATFORM_WEB
++  // Each frame must return to the worker's JS event queue: SDL input and
++  // OffscreenCanvas presentation cannot progress in a native blocking loop.
++  emscripten_set_main_loop_arg([](void* opaque) {
++    auto* app = static_cast<AppAdapterSDL*>(opaque);
++    SDL_Event event;
++    while (!app->done_ && SDL_PollEvent(&event)) app->HandleSDLEvent_(event);
++    if (app->done_) { emscripten_cancel_main_loop(); emscripten_force_exit(0); return; }
++    if (!app->WindowIsInvisible_() && app->TryRender()) app->SwapBuffers_();
++  }, this, 0, true);
++#else
+   while (!done_) {
+     auto cycle_start_time{g_core->AppTimeMicrosecs()};
+ 
+@@ -452,6 +471,7 @@ void AppAdapterSDL::RunMainThreadEventLoopToCompletion() {
+ 
+     // Repeat.
+   }
++#endif
+ }
+ 
+ void AppAdapterSDL::SwapBuffers_() {
+@@ -706,6 +726,23 @@ void AppAdapterSDL::HandleSDLEvent_(const SDL_Event& event) {
+       break;
+     }
+ 
++#if BA_PLATFORM_WEB
++    case SDL_EVENT_FINGER_DOWN:
++    case SDL_EVENT_FINGER_MOTION:
++    case SDL_EVENT_FINGER_UP:
++    case SDL_EVENT_FINGER_CANCELED: {
++      auto& f = event.tfinger;
++      TouchEvent t{};
++      using Type = TouchEvent::Type;
++      t.type = event.type == SDL_EVENT_FINGER_DOWN ? Type::kDown :
++               event.type == SDL_EVENT_FINGER_UP ? Type::kUp :
++               event.type == SDL_EVENT_FINGER_CANCELED ? Type::kCanceled : Type::kMoved;
++      t.touch = reinterpret_cast<void*>(static_cast<uintptr_t>(f.fingerID) + 1);
++      t.x = f.x; t.y = 1.0f - f.y;
++      g_base->input->PushTouchEvent(t);
++      break;
++    }
++#endif
+     case SDL_EVENT_MOUSE_BUTTON_DOWN: {
+       const SDL_MouseButtonEvent* e = &event.button;
+ 
+diff --git a/src/ballistica/base/audio/audio_server.cc b/src/ballistica/base/audio/audio_server.cc
+index d80221b..0658790 100644
+--- a/src/ballistica/base/audio/audio_server.cc
++++ b/src/ballistica/base/audio/audio_server.cc
+@@ -44,6 +44,16 @@ extern std::string g_rift_audio_device_name;
+ // we can still compile under older versions and we'll pick up available
+ // features at runtime.
+ #if BA_ENABLE_AUDIO
++// Emscripten uses the ordinary wasm C calling convention. Its OpenAL
++// headers omit these optional OpenAL-Soft spelling macros.
++#if BA_PLATFORM_WEB
++#ifndef AL_APIENTRY
++#define AL_APIENTRY
++#endif
++#ifndef ALC_APIENTRY
++#define ALC_APIENTRY
++#endif
++#endif
+ #define ALC_API_NOEXCEPT17_ noexcept
+ #define AL_API_NOEXCEPT17_ noexcept
+ typedef void(ALC_APIENTRY* LPALCDEVICEPAUSESOFT_)(ALCdevice* device)
+diff --git a/src/ballistica/base/base.cc b/src/ballistica/base/base.cc
+index 56a89d3..e7fd2b2 100644
+--- a/src/ballistica/base/base.cc
++++ b/src/ballistica/base/base.cc
+@@ -607,8 +607,8 @@ void BaseFeatureSet::set_app_mode(AppMode* mode) {
+     // socket stays up (and remote-app connections survive) across
+     // switches between modes that both want it.
+     {
+-      bool classic_networking = app_mode_->WantsClassicNetworking();
+-      bool remote_app_server = app_mode_->WantsRemoteAppServer();
++      bool classic_networking = !BA_PLATFORM_WEB && app_mode_->WantsClassicNetworking();
++      bool remote_app_server = !BA_PLATFORM_WEB && app_mode_->WantsRemoteAppServer();
+       app_adapter->PushMainThreadCall([classic_networking, remote_app_server] {
+         g_base->network_reader->SetWantedFeatures(classic_networking,
+                                                   remote_app_server);
+diff --git a/src/ballistica/base/graphics/gl/gl_sys.h b/src/ballistica/base/graphics/gl/gl_sys.h
+index c602db1..eb143f5 100644
+--- a/src/ballistica/base/graphics/gl/gl_sys.h
++++ b/src/ballistica/base/graphics/gl/gl_sys.h
+@@ -71,7 +71,7 @@
+ // inline wrappers below (mirrors the Android/Windows ES paths). Apple's
+ // GL_GLEXT_PROTOTYPES is defined above (non-Windows), so the ext prototypes
+ // resolve against the libGLESv2 we link.
+-#if BA_PLATFORM_MACOS && BA_OPENGL_IS_ES && BA_SDL_BUILD
++#if (BA_PLATFORM_WEB || BA_PLATFORM_MACOS) && BA_OPENGL_IS_ES && BA_SDL_BUILD
+ // clang-format off
+ #include <GLES3/gl3.h>
+ // NOLINTNEXTLINE(build/include) -- mutually-exclusive #if vs the android block
+diff --git a/src/ballistica/base/support/base_build_switches.cc b/src/ballistica/base/support/base_build_switches.cc
+index 285b0c8..083084f 100644
+--- a/src/ballistica/base/support/base_build_switches.cc
++++ b/src/ballistica/base/support/base_build_switches.cc
+@@ -62,6 +62,7 @@
+ 
+ // Generic ---------------------------------------------------------------------
+ 
++#include "ballistica/base/app_platform/app_platform.h"
+ #define BA_APP_PLATFORM_CLASS AppPlatform
+ 
+ #endif
+diff --git a/src/ballistica/core/platform/platform.cc b/src/ballistica/core/platform/platform.cc
+index bc09980..e0ea0e7 100644
+--- a/src/ballistica/core/platform/platform.cc
++++ b/src/ballistica/core/platform/platform.cc
+@@ -527,9 +527,18 @@ auto Platform::IsRunningOnFireTV() -> bool { return false; }
+ 
+ auto Platform::IsRunningOnDaydream() -> bool { return false; }
+ 
+-auto Platform::DoHasTouchScreen() -> bool { throw Exception("UNIMPLEMENTED"); }
++auto Platform::DoHasTouchScreen() -> bool {
++#if BA_PLATFORM_WEB
++  return GetEnv("BA_WEB_TOUCH").value_or("0") == "1";
++#else
++  throw Exception("UNIMPLEMENTED");
++#endif
++}
+ 
+ auto Platform::IsRunningOnDesktop() -> bool {
++#if BA_PLATFORM_WEB
++  return !HasTouchScreen();
++#endif
+   // Default case to cover mac, win, etc.
+   return true;
+ }
+@@ -551,6 +560,9 @@ void Platform::SleepMicrosecs(millisecs_t duration) {
+ #pragma ide diagnostic ignored "NullDereferences"
+ 
+ auto Platform::GetDefaultUIScale() -> UIScale {
++#if BA_PLATFORM_WEB
++  if (HasTouchScreen()) return UIScale::kSmall;
++#endif
+   // Handles mac/pc/linux cases.
+   return UIScale::kLarge;
+ }
+@@ -1384,6 +1396,9 @@ auto Platform::TimeSinceLaunchMillisecs() const -> millisecs_t {
+ }
+ 
+ auto Platform::GetLegacyPlatformName() -> std::string {
++#if BA_PLATFORM_WEB
++  return "web";
++#endif
+   throw Exception("UNIMPLEMENTED");
+ }
+ 
+diff --git a/src/ballistica/scene_v1/python/methods/python_methods_scene.cc b/src/ballistica/scene_v1/python/methods/python_methods_scene.cc
+index 010ef68..981fded 100644
+--- a/src/ballistica/scene_v1/python/methods/python_methods_scene.cc
++++ b/src/ballistica/scene_v1/python/methods/python_methods_scene.cc
+@@ -1591,7 +1591,7 @@ static auto PyGetGameRoster(PyObject* self, PyObject* args, PyObject* keywds)
+     // Let's also include a public account-id if we have one.
+     std::string account_id;
+     if (clientid == -1) {
+-      account_id = g_base->Plus()->GetAccountID();
++      if (g_base->HavePlus()) account_id = g_base->Plus()->GetAccountID();
+     } else {
+       if (auto* appmode = classic::ClassicAppMode::GetActiveOrWarn()) {
+         auto client2 =
+diff --git a/src/ballistica/scene_v1/support/scene_v1_input_device_delegate.cc b/src/ballistica/scene_v1/support/scene_v1_input_device_delegate.cc
+index 072465a..a69bee5 100644
+--- a/src/ballistica/scene_v1/support/scene_v1_input_device_delegate.cc
++++ b/src/ballistica/scene_v1/support/scene_v1_input_device_delegate.cc
+@@ -258,7 +258,7 @@ auto SceneV1InputDeviceDelegate::GetAccountID() const -> std::string {
+   // This default implementation assumes the device is local so just returns
+   // the locally signed in account's id.
+ 
+-  return g_base->Plus()->GetAccountID();
++  return g_base->HavePlus() ? g_base->Plus()->GetAccountID() : std::string{};
+ }
+ 
+ auto SceneV1InputDeviceDelegate::GetPlayerProfiles() const -> PyObject* {
+diff --git a/src/ballistica/shared/buildconfig/buildconfig_common.h b/src/ballistica/shared/buildconfig/buildconfig_common.h
+index 36f2da8..644116c 100644
+--- a/src/ballistica/shared/buildconfig/buildconfig_common.h
++++ b/src/ballistica/shared/buildconfig/buildconfig_common.h
+@@ -91,8 +91,12 @@ namespace ballistica {
+ #define BA_PLATFORM_LINUX 0
+ #endif
+ 
++#ifndef BA_PLATFORM_WEB
++#define BA_PLATFORM_WEB 0
++#endif
++
+ // Make sure exactly one of those is defined as 1
+-#if (BA_PLATFORM_WINDOWS + BA_PLATFORM_MACOS + BA_PLATFORM_IOS     \
++#if (BA_PLATFORM_WEB + BA_PLATFORM_WINDOWS + BA_PLATFORM_MACOS + BA_PLATFORM_IOS     \
+      + BA_PLATFORM_TVOS + BA_PLATFORM_ANDROID + BA_PLATFORM_LINUX) \
+     != 1
+ #error Zero or multiple BA_PLATFORM_* defines found.
+diff --git a/src/ballistica/shared/foundation/fatal_error_report.cc b/src/ballistica/shared/foundation/fatal_error_report.cc
+index 0de6402..5e30e79 100644
+--- a/src/ballistica/shared/foundation/fatal_error_report.cc
++++ b/src/ballistica/shared/foundation/fatal_error_report.cc
+@@ -277,6 +277,10 @@ void PostPayload(const std::string& payload, std::atomic<int>* result,
+ void SendFatalErrorReport(const std::string& message,
+                           const std::string& stack_trace,
+                           std::atomic<int>* result) {
++#if BA_PLATFORM_WEB
++  if (result) result->store(-1);
++  return;  // An offline web build never uploads crash reports.
++#endif
+   std::thread thread([message, stack_trace, result] {
+     // Belt-and-braces: httplib is built with exceptions disabled above,
+     // but string/json assembly can still throw (bad_alloc), and this
+@@ -294,6 +298,9 @@ void SendFatalErrorReport(const std::string& message,
+ }
+ 
+ void SubmitPendingCrashReport() {
++#if BA_PLATFORM_WEB
++  return;
++#endif
+   // Only the platforms with a native crash handler leave records; on
+   // the rest this is a no-op scan that finds nothing.
+   std::string path = g_core != nullptr
+diff --git a/tools/bacommon/app.py b/tools/bacommon/app.py
+index 487d6ca..0b59cce 100644
+--- a/tools/bacommon/app.py
++++ b/tools/bacommon/app.py
+@@ -115,6 +115,7 @@ class AppArchitecture(Enum):
+     ARM = 'arm'
+     ARM64 = 'arm64'
+     X86 = 'x86'
++    WASM32 = 'wasm32'
+     X86_64 = 'x86_64'
+ 
+ 
+@@ -128,6 +129,7 @@ class AppPlatform(Enum):
+     """
+ 
+     UNKNOWN = 'unknown'
++    WEB = 'web'
+     MACOS = 'macos'
+     WINDOWS = 'windows'
+     LINUX = 'linux'
+diff --git a/tools/efro/logging.py b/tools/efro/logging.py
+index d755a1d..36dd597 100644
+--- a/tools/efro/logging.py
++++ b/tools/efro/logging.py
+@@ -230,7 +230,29 @@ class LogHandler(logging.Handler):
+         self._aux_handler = handler
+ 
+     def _log_thread_main(self) -> None:
+-        self._event_loop = asyncio.new_event_loop()
++        if sys.platform == 'emscripten':
++            # Log delivery needs timers and thread-safe callbacks, not sockets.
++            # A pthread event gives this off-thread loop a sleeping wakeup on
++            # browsers, which have no AF_UNIX socketpair/select backend.
++            from threading import Event
++            from selectors import BaseSelector
++            from asyncio import SelectorEventLoop
++            class WakeSelector(BaseSelector):
++                def __init__(self): self.wake = Event()
++                def register(self, *args): raise NotImplementedError
++                def unregister(self, *args): raise NotImplementedError
++                def get_map(self): return {}
++                def select(self, timeout=None):
++                    self.wake.wait(timeout)
++                    self.wake.clear()
++                    return []
++            class WakeLoop(SelectorEventLoop):
++                def _make_self_pipe(self): pass
++                def _close_self_pipe(self): pass
++                def _write_to_self(self): self._selector.wake.set()
++            self._event_loop = WakeLoop(WakeSelector())
++        else:
++            self._event_loop = asyncio.new_event_loop()
+ 
+         # Try to avoid reference loops from exception tracebacks.
+         self._event_loop.set_exception_handler(_asyncio_exception_handler)

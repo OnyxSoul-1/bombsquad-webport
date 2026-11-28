@@ -1,0 +1,68 @@
+# PORT BY ONYX$OUL-1
+diff --git a/src/assets/ba_data/python/baclassic/_store.py b/src/assets/ba_data/python/baclassic/_store.py
+index dc334e4..97fea12 100644
+--- a/src/assets/ba_data/python/baclassic/_store.py
++++ b/src/assets/ba_data/python/baclassic/_store.py
+@@ -520,6 +520,11 @@ class StoreSubsystem:
+ 
+     def get_unowned_maps(self) -> list[str]:
+         """Return the list of local maps not owned by the current account."""
++        # PORT BY ONYX$OUL-1: without a store/account, fail closed. Use
++        # the real catalogue and exclude *every* purchasable map/game.
++        if babase.app.env.platform.value == 'web' and babase.app.plus is None:
++            return sorted({v['map_type'].name for v in self.get_store_items().values()
++                           if 'map_type' in v})
+         classic = babase.app.classic
+         purchases = classic.purchases if classic is not None else frozenset()
+         unowned_maps: set[str] = set()
+@@ -533,6 +538,9 @@ class StoreSubsystem:
+ 
+     def get_unowned_game_types(self) -> set[type[bascenev1.GameActivity]]:
+         """Return present game types not owned by the current account."""
++        if babase.app.env.platform.value == 'web' and babase.app.plus is None:
++            return {v['gametype'] for v in self.get_store_items().values()
++                    if 'gametype' in v}
+         try:
+             classic = babase.app.classic
+             purchases = (
+diff --git a/src/assets/ba_data/python/bauiv1lib/mainmenu.py b/src/assets/ba_data/python/bauiv1lib/mainmenu.py
+index 0712df7..e6866f1 100644
+--- a/src/assets/ba_data/python/bauiv1lib/mainmenu.py
++++ b/src/assets/ba_data/python/bauiv1lib/mainmenu.py
+@@ -628,15 +628,30 @@ class MainMenuWindow(bui.MainWindow):
+         )
+ 
+     def _play_press(self) -> None:
+-        # No online storefront or account chooser. Launch the free first
+-        # campaign level through the real Classic/CoopSession path.
++        # PORT BY ONYX$OUL-1. Keep the native menu, lobby, playlists,
++        # actors and game rules. No fake login, purchases or cloud scores.
+         if bui.app.env.platform.value == 'web' and bui.app.plus is None:
++            import os
++            from bascenev1lib.mainmenu import MainMenuSession
++
+             classic = bui.app.classic
+             assert classic is not None
+-            level = classic.getcampaign('Easy').get_selected_level()
+-            classic.launch_coop_game(
+-                f'Easy:{level}', args={'submit_score': False, 'max_players': 1}
+-            )
++            mode = os.getenv('BA_WEB_LOCAL_MODE', 'campaign')
++            if mode in ('teams', 'ffa'):
++                session = bs.DualTeamSession if mode == 'teams' else bs.FreeForAllSession
++                classic.save_ui_state()
++                def start_local_series() -> None:
++                    try:
++                        bs.new_host_session(session)
++                    except Exception:
++                        logging.exception('Could not start local series')
++                        bs.new_host_session(MainMenuSession)
++                bui.fade_screen(False, endcall=start_local_series)
++            else:
++                level = classic.getcampaign('Easy').get_selected_level()
++                classic.launch_coop_game(f'Easy:{level}', args={
++                    'submit_score': False, 'max_players': 2 if mode == 'coop' else 1,
++                })
+             return
+         # pylint: disable=cyclic-import
+         from bauiv1lib.playdocui import PlayController, Root
