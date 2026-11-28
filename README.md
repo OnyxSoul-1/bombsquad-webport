@@ -1,36 +1,48 @@
-# BombSquad Party Lab — public web port
+# BombSquad Party Lab · After Hours
 
-**PORT BY ONYX$OUL-1** · Ballistica 1.8.11, build 23099 · web.4
+![After Hours arcade field manual. An isometric drawing shows the 27 walkable tiles of Lantern Bridge.](guide/art/after-hours.svg)
 
-This is the **real threaded WebAssembly port**, not a Hockey demo. Run Solo campaign, couch co-op, Teams or Free-for-all with a host-selected limit of 1–8. No online room. This release adds one action: **Download full game HTML offline**.
+**[Play in your browser](https://onyxsoul-1.github.io/bombsquad-webport/)** · [Get the Linux kit](https://onyxsoul-1.github.io/bombsquad-webport/party-lab-linux.zip) · [Player guide](guide/PLAY.md) · [Upload the source edits](guide/PUBLISH.md)
 
-## Put this on GitHub Pages
+Build a bridge, paint an eight-pixel-wide suit, and see who can keep their footing. After Hours runs the original Ballistica engine in WebAssembly. One host draws the match; up to eight players share it using keyboards, gamepads, touch or a Chromebook on the same Wi-Fi.
 
-1. Extract the ZIP into a new folder. Put **the contents of that folder** on the `main` branch of a public repository you control. Include `.github/workflows/pages.yml`; do **not** upload just the ZIP. [Git commands and troubleshooting →](guide/PUBLISH.md)
-2. In **Settings → Pages → Build and deployment → Source**, select **GitHub Actions**.
-3. Under **Actions → Publish Party Lab → Run workflow**, run it on `main`. Later pushes to `main` also deploy. When the deployment succeeds, use the URL GitHub shows under **Settings → Pages**. Open that address in its own tab, not the GitHub source viewer.
+**PORT BY ONYX$OUL-1** · Ballistica 1.8.11 · build `23099` · unofficial local-play edition
 
-The workflow reconstructs the public engine from this repository and publishes **only** the generated static site. No account tokens in source, no Git LFS, no private bundle and no native C++ build required. Don’t publish a player’s personal HTML, media pack or numbered parts. This ZIP is not a claim that the repository has already been published to your account.
+## Get one round running
 
-## Play or make a personal offline HTML
+1. **Bring your game data.** Open the [launcher](https://onyxsoul-1.github.io/bombsquad-webport/) in its own tab. Under **Game data & first play**, select your own build-23099 `.baw`, or select *all* its numbered parts together. The file stays on your device.
+2. **Choose the match.** Start with **Free-for-all**, leave the first **Beacon Dash** round in the playlist, and set the player limit. The limit is a ceiling; empty seats don’t need filling.
+3. **Join, then ready.** Click **Launch game**, then **Play** on the game’s title screen. Everyone presses **Jump** once to join. When all names are in the lobby, everyone presses it again. On keyboard 1, Jump is **K**.
 
-- Open **Game data & first play** and select your authorized build-23099 `.baw`, or select **all** its 24 MiB `.baw.partN` pieces together. A pack already attached in this browser works too. The picker does not upload anything.
-- After local verification, **Download full game HTML offline** appears below the picker. The same unchanged **Launch game** action still starts normal play. Missing pieces, corrupt archives and the public `runtime.baw` do not enable export.
-- The personal HTML contains the Wasm game, its pthread loader, CPython code, Party Lab interface, local controller and **your own game media**. It is not a bookmark and does not need to fetch game assets when played. Keep it private.
-- **On the exporting browser:** open the HTML, follow **Open the saved offline player**, then select that HTML. This works without Internet while the browser retains the tiny saved reader. It reads the file without executing arbitrary imported HTML. A different browser profile or cleared site data can remove the reader.
-- **On a fresh desktop:** open the HTML, save its included `play-offline.py` beside it, and run `python3 play-offline.py` (Windows: `py play-offline.py`). If the export was renamed or multiple copies exist, pass its filename as an argument. A normal Python 3 is enough **to play** the downloaded HTML; no Git, pip or original website required. The launcher serves only that file on loopback and supplies the isolation headers. Keep the same port for local saves. Do not serve the personal HTML publicly.
+**Already have the right `.baw`?** You don’t need another one. **Seeing initials instead of faces?** The book fills in artwork after your pack verifies. **Seeing “Account only”?** That’s different: the web build can’t check purchases. The artwork is not an unlock.
 
-A plain double-clicked `file://` tab normally cannot start the engine’s shared-memory workers. **No security flags should be disabled.** Use a current browser with shared memory, worker WebGL 2, WebAssembly and gzip streams. The HTML can be large (the tested pack produced about 128 MiB); allow memory and disk space. Phone controllers need only their small controller page and a working local network. [Play, controls, modes and offline controllers →](guide/PLAY.md)
+## Pick a way to play
 
-## Run this public repository locally (developer)
+| At your table | Start here |
+| --- | --- |
+| **One computer** | [Controls & match setup](guide/PLAY.md). Use two keyboard layouts, standard gamepads or touch. Solo campaign supports one player. |
+| **Linux host + Chromebook pad** | Extract the **Linux kit** and run `python3 party-lab.py --lan`. Open **HOST GAME** on Linux; enter the printed **CHROMEBOOK PAD** address and PIN on the other device. [Two-device guide](guide/AFTER-HOURS.md) |
+| **One private offline copy** | After verification, select **Download full game HTML offline**. Keep the personal HTML and its `play-offline.py` launcher together. [Fresh-device instructions](guide/AFTER-HOURS.md#one-private-html) |
 
-Use **CPython 3.14.2** for the export step, matching the embedded interpreter. On Windows use `py -3.14` with that patch release installed.
+## Tonight’s build: Lantern Bridge
 
-```sh
-python3.14 -B tools/export_site.py _site
-python3 tools/serve_site.py _site
-```
+Open **Workshop → Try Lantern Bridge**. Save your existing custom pack first if you want to keep it. Equip **Lantern Suit** in the roster. Choose **Beacon Dash** and **Tiles / Lantern Bridge**, add the round, and move it to the top of an unshuffled playlist. That bridge on the cover is the floor plan you’ll play on.
 
-Open `http://127.0.0.1:8252/`. `_site` must be empty or absent. Export and serving require no Internet or external packages. `web/` is the editable launcher, **not** the generated document root. The shipped compressed Wasm and Python code rebuild the full public site; exact hashes guard the code payload. Optional fresh native builds and attribution are described in [SOURCE.md](guide/SOURCE.md). [Tests and limits →](guide/TESTED.md)
+[See the 7 × 5 tile design](guide/lantern.pack.json) · [Make your own arena and suit](guide/WORKSHOP.md)
 
-Original BombSquad/Ballistica: Eric Froemling and contributors. Unofficial port. See `LICENSE`, `LICENSE-upstream.txt`, `licenses/` and `web/notices.txt`. Original game media is not included or relicensed.
+| Playable in this edition | In the book for reference |
+| --- | --- |
+| 15 stock versus arenas; **Tower D** via **Couch co-op → Runaround**. Three original tile arenas and two remixes before you import anything. | **Lake Frigid** is a store map; this build has no purchase sync. Each playable arena still needs a compatible game mode. |
+| **Spaz**, six built-in Spaz-based looks, and your Workshop suits. | The other **18 stock fighters** show portraits from your pack, but can’t be equipped here, even if you own them in the official game. |
+
+## Inside the repo
+
+| I want to… | Open… |
+| --- | --- |
+| Change the launcher or its styling | [`web/index.html`](web/index.html) · [`web/party.css`](web/party.css) |
+| Edit the designs or Workshop controls | [`web/catalog.mjs`](web/catalog.mjs) · [`web/studio.mjs`](web/studio.mjs) |
+| Change how an arena or round actually plays | [`game/onyxstudio.py`](game/onyxstudio.py) · [`game/onyxparty.py`](game/onyxparty.py) |
+| Review every file in the update | [File-by-file change list](guide/CHANGES.md) |
+| Build, verify or publish my changes | [Source map](guide/SOURCE.md) · [What was tested](guide/TESTED.md) · [GitHub Pages steps](guide/PUBLISH.md) |
+
+The repository contains the port, public engine code, original Workshop designs and notices. **Never upload your game-data pack, personal offline HTML, passwords or pairing codes.** Original BombSquad and Ballistica by Eric Froemling and contributors. [Credits & licenses](CREDITS.md)
