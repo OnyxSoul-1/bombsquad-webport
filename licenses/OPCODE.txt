@@ -1,0 +1,4 @@
+OPCODE - Optimized Collision Detection
+Copyright (C) 2001 Pierre Terdiman
+http://www.codercorner.com/Opcode.htm
+Original file notices are retained in the supplied upstream source archive.
