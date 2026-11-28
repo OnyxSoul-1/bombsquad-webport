@@ -1,0 +1,128 @@
+# PORT BY ONYX$OUL-1 | Build the public game, never a player's HTML or media.
+name: Publish Party Lab
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tidy:
+        description: Also commit the verified source-upload repairs to main
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &normalize
+        name: Reconcile the known web upload without overwriting edits
+        shell: python3 -I -B {0}
+        run: |
+          from pathlib import Path as P
+          import hashlib, os, subprocess
+          sha = lambda b: hashlib.sha256(b).hexdigest()
+          plan = P(os.environ['RUNNER_TEMP']) / 'party-tidy-paths'
+          plan.write_bytes(b'')
+          catalog = P('PUBLIC-FILES.tsv')
+          if sha(catalog.read_bytes()) != 'a3be5f782e1bb76d2d91f16512fd09a6eb25520ac43d0326f8053c74b086ac1a':
+              print('Not the initial ZIP inventory; leaving the checkout alone for the normal audit.')
+              raise SystemExit(0)
+          meta = {
+              '.gitattributes': '# PORT BY ONYX$OUL-1\n* text=auto eol=lf\n*.xz binary\n*.zip binary\nweb/ballisticakit.mjs -text\nlicenses/** -text\nweb/vendor/** -text\nLICENSE-upstream.txt -text\n',
+              '.gitignore': '# PORT BY ONYX$OUL-1\n/_site/\n/private/\n/local-qa/\n.cache/\n__pycache__/\n*.pyc\n*.baw\n*.baw.part*\n*.baweb\n*.bundle\n*.log\n.env*\n*.pem\n*.key\n*.apk\n*.apks\n.netlify/\nBombSquad-Party-Lab-Offline*.html\nBombSquad-Phone-Pad*.html\nnode_modules/\nThumbs.db\n.DS_Store\n',
+          }
+          workflow = '.github/workflows/pages.yml'
+          lines = catalog.read_text().splitlines(); updated = lines[:2]; expected = {catalog.name}
+          for row in lines[2:]:
+              name, size, digest, credit = row.split('\t'); expected.add(name); p = P(name)
+              if p.is_symlink(): raise SystemExit('Unexpected symlink: '+name)
+              data = meta[name].encode() if name in meta and not p.exists() else p.read_bytes()
+              if name == workflow:
+                  updated.append(f'{name}\t{len(data)}\t{sha(data)}\t{credit}')
+              else:
+                  if (len(data), sha(data)) != (int(size), digest): raise SystemExit('Review changed file: '+name)
+                  updated.append(row)
+          empty = 'game/j guide/l licenses/k native/d payload/l tests/l tools/l web/l web/vendor/d'.split()
+          allowed = {n: sha(b'\n') for n in empty}
+          for prefix in ('', 'web/', '_site/'):
+              allowed[prefix+'offline-spec.json'] = 'b9a32befd36946570eab9a3cc820e2fbd5d309003c3a7ebe13b9a4d170551876'
+              allowed[prefix+'offline-player-v4.html'] = '7e3fa1e37bd31ad2e4d94b1590be42541f8be563ecb890c7288cb6fb0a116996'
+          tracked = {x.decode() for x in subprocess.check_output(['git','ls-files','-z']).split(b'\0') if x}
+          extra = tracked - expected
+          for n in sorted(extra):
+              if n not in allowed or P(n).is_symlink() or sha(P(n).read_bytes()) != allowed[n]:
+                  raise SystemExit('Unreviewed upload; not removing or publishing it: '+n)
+          for n, text in meta.items():
+              if not P(n).exists(): P(n).write_bytes(text.encode())
+          for n in sorted(extra): P(n).unlink()
+          P('native/build.sh').chmod(0o755)
+          catalog.write_bytes(('\n'.join(updated)+'\n').encode())
+          paths = sorted({*meta, catalog.name, 'native/build.sh', *extra})
+          plan.write_bytes(b''.join(n.encode()+b'\0' for n in paths))
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14.2'
+      - name: Audit, build and check the actual game
+        run: |
+          set -euo pipefail
+          python -B tools/audit_repo.py
+          node tests/catalogue.mjs
+          game="$RUNNER_TEMP/game"; site="$RUNNER_TEMP/pages"
+          python -B tools/export_site.py "$game"
+          python - "$game" <<'PY'
+          import sys, json, hashlib
+          from pathlib import Path
+          d=Path(sys.argv[1]); spec=json.loads((d/'offline-spec.json').read_bytes())
+          assert {'ballisticakit.wasm','runtime.baw','offline-host.mjs','offline-view.html','offline-phone.html'} <= set(spec)
+          for name,pin in spec.items():
+              b=(d/name).read_bytes(); assert (len(b),hashlib.sha256(b).hexdigest()) == (pin['bytes'],pin['sha256']), name
+          assert '<!-- BA-READER-4 -->' in (d/'offline-player-v4.html').read_text()
+          assert [p.name for p in d.rglob('*.baw')] == ['runtime.baw']
+          PY
+          for f in "$game"/*.mjs; do node --check "$f"; done
+          # Keep the repo's advertised /web/index.html bookmark AND its path-scoped browser data working.
+          # Both entries serve the same built game. No checkout or private files are copied.
+          mkdir "$site"; cp -R "$game/." "$site/"; cp -R "$game" "$site/web"
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: ${{ runner.temp }}/pages
+          include-hidden-files: true
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - id: pages
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+  tidy:
+    # Optional owner-triggered cleanup. Ordinary deployments CANNOT write to the repository.
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.tidy
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+      - *normalize
+      - name: Fast-forward only, and only the listed non-workflow paths
+        run: |
+          set -euo pipefail
+          test -s "$RUNNER_TEMP/party-tidy-paths" || exit 0
+          git --literal-pathspecs add -A --pathspec-from-file="$RUNNER_TEMP/party-tidy-paths" --pathspec-file-nul
+          git diff --cached --quiet && exit 0
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Repair Party Lab upload metadata and remove verified upload leftovers'
+          git push origin HEAD:refs/heads/main
